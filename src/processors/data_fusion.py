@@ -16,7 +16,8 @@ READY_DIR = os.path.join(project_root, "data", "ready")
 if not os.path.exists(READY_DIR):
     os.makedirs(READY_DIR)
 
-def run_data_fusion():
+# 🔥 核心修正：函数名改为 run_fusion 以匹配 run_daily.py
+def run_fusion():
     logger.info("开始多源数据融合 (Data Fusion)...")
     
     # 1. 加载所有宏观数据 (并强制加前缀)
@@ -36,9 +37,8 @@ def run_data_fusion():
             df_macro = pd.read_parquet(path, engine='fastparquet')
             macro_name = f.replace('.parquet', '')
             
-            # --- 🚨 核心修复：强制添加前缀 ---
-            # 例如: '全国-当月' -> 'cpi_全国-当月'
-            # 这样保证了特征名的唯一性和一致性
+            # --- 强制添加前缀，防止列名冲突 ---
+            # 例如: '全国-当月' -> 'cpi_nation_全国-当月' (如果原名是 cpi_nation)
             df_macro = df_macro.add_prefix(f"{macro_name}_")
             
             macro_dfs[macro_name] = df_macro
@@ -59,12 +59,12 @@ def run_data_fusion():
         etf_path = os.path.join(PROCESSED_ETF_DIR, filename)
         output_path = os.path.join(READY_DIR, filename)
         
-        # 智能跳过逻辑
+        # 智能跳过逻辑：如果输出文件存在且比输入文件新，跳过
         if os.path.exists(output_path):
             try:
                 etf_mtime = os.path.getmtime(etf_path)
                 ready_mtime = os.path.getmtime(output_path)
-                # 如果 Ready 比 ETF 源文件新，说明是最新的
+                # 加 1秒缓冲以防文件系统精度误差
                 if ready_mtime > etf_mtime + 1:
                     skipped += 1
                     continue
@@ -74,12 +74,15 @@ def run_data_fusion():
         try:
             df_etf = pd.read_parquet(etf_path, engine='fastparquet')
             
-            # 拼接宏观数据
+            # 拼接所有宏观数据 (Left Join)
+            # 确保宏观数据的索引也是 datetime，否则 join 会失败
             for _, df_macro in macro_dfs.items():
                 df_etf = df_etf.join(df_macro, how='left')
             
-            # 填充与清洗
+            # 填充与清洗 (前向填充，因为宏观数据发布频率低)
             df_etf.ffill(inplace=True)
+            
+            # 剔除因为宏观数据缺失导致的前几行 NaN
             df_etf.dropna(inplace=True)
             
             if not df_etf.empty:
@@ -89,7 +92,11 @@ def run_data_fusion():
         except Exception as e:
             logger.error(f"融合失败 {filename}: {e}")
 
-    logger.success(f"数据融合完成! 新增: {count}, 跳过: {skipped}")
+    logger.success(f"数据融合完成! 新增/更新: {count}, 跳过: {skipped}")
+
+# 为了兼容性，也可以加一个 main 别名
+def main():
+    run_fusion()
 
 if __name__ == "__main__":
-    run_data_fusion()
+    run_fusion()

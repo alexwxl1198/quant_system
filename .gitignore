@@ -1,26 +1,21 @@
-# Python cache
+# .gitignore 内容
 __pycache__/
-*.py[cod]
-
-# Data files (绝对不能上传)
-data/
-*.csv
-*.parquet
-*.h5
-*.pkl
-
-# Logs
-logs/
-*.log
-
-# IDE settings
+*.pyc
+.ipynb_checkpoints/
 .vscode/
 .idea/
-.ipynb_checkpoints/
 
-# Virtual Env (如果你在项目内建了venv)
-venv/
-env/
+# 忽略数据文件 (太大了，Git存不下)
+data/parquet/*
+data/ready/*
+data/predictions/*
 
-# Config (如果不希望上传私钥/密码)
-# config/settings.yaml
+# 忽略模型文件 (二进制文件不适合Git)
+models/*.pkl
+models/*.zip
+
+# 忽略日志
+*.log
+
+# 忽略配置 (保护你的 Token!)
+config/settings.yaml

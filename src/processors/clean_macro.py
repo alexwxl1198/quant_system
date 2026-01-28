@@ -11,14 +11,19 @@ current_dir = os.path.dirname(os.path.abspath(__file__))
 project_root = os.path.dirname(os.path.dirname(current_dir))
 sys.path.append(project_root)
 
-# 读取配置
-config_path = os.path.join(project_root, 'config', 'settings.yaml')
-with open(config_path, 'r', encoding='utf-8') as f:
-    cfg = yaml.safe_load(f)
+# 读取配置与路径
+try:
+    config_path = os.path.join(project_root, 'config', 'settings.yaml')
+    with open(config_path, 'r', encoding='utf-8') as f:
+        cfg = yaml.safe_load(f)
+    RAW_MACRO_DIR = os.path.join(project_root, cfg['paths']['parquet'], 'macro')
+    PROCESSED_MACRO_DIR = os.path.join(project_root, cfg['paths']['processed'], 'macro')
+except:
+    RAW_MACRO_DIR = os.path.join(project_root, "data", "parquet", "macro")
+    PROCESSED_MACRO_DIR = os.path.join(project_root, "data", "processed", "macro")
 
-# 路径定义
-RAW_MACRO_DIR = os.path.join(project_root, cfg['paths']['parquet'], 'macro')
-PROCESSED_MACRO_DIR = os.path.join(project_root, cfg['paths']['processed'], 'macro')
+if not os.path.exists(PROCESSED_MACRO_DIR):
+    os.makedirs(PROCESSED_MACRO_DIR)
 
 def parse_date(date_str):
     """
@@ -95,9 +100,6 @@ def clean_file(filename):
             df.set_index('date', inplace=True)
             df.sort_index(inplace=True)
             
-            # 2. 特殊处理：国债数据本身就是日频，不需要按月对齐，保留即可
-            # 但 GDP/CPI 这种低频数据，我们需要确保它是 Timestamp 格式
-            
         else:
             logger.warning(f"[{filename}] 没有 date 列，跳过")
             return
@@ -110,14 +112,25 @@ def clean_file(filename):
     except Exception as e:
         logger.error(f"[{filename}] 清洗失败: {e}")
 
-def run_macro_cleaning():
+def main():
+    """主程序入口 (标准化为 main)"""
     logger.info("开始执行宏观数据清洗...")
     
+    if not os.path.exists(RAW_MACRO_DIR):
+        logger.warning(f"宏观原始数据目录不存在: {RAW_MACRO_DIR}")
+        return
+
     # 扫描 raw/macro 下的所有文件
     files = [f for f in os.listdir(RAW_MACRO_DIR) if f.endswith('.parquet')]
     
+    if not files:
+        logger.warning("没有找到待清洗的宏观数据文件")
+        return
+
     for file in files:
         clean_file(file)
+        
+    logger.success("所有清洗任务完成")
 
 if __name__ == "__main__":
-    run_macro_cleaning()
+    main()

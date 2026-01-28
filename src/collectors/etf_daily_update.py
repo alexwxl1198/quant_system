@@ -136,8 +136,8 @@ def update_single_etf(symbol):
         # logger.error(f"{symbol} error: {e}") 
         return "error"
 
-def run_daily_update():
-    """主入口"""
+def main():
+    """主入口 (标准化为 main 供外部调用)"""
     logger.info("启动每日增量更新任务 (新浪引擎版)...")
     
     # 1. 获取任务列表
@@ -160,7 +160,7 @@ def run_daily_update():
         
         if status == "updated":
             stats["updated"] += 1
-            time.sleep(0.1) # 新浪限制较少，稍微睡一下即可
+            time.sleep(0.05) # 新浪限制较少，稍微睡一下即可
         elif "skipped" in status:
             stats["skipped"] += 1
         elif status == "skipped_intraday_protect":
@@ -173,4 +173,4 @@ def run_daily_update():
     logger.success(f"更新完成! 统计: {stats}")
 
 if __name__ == "__main__":
-    run_daily_update()
+    main()

@@ -1,0 +1,13 @@
+china_m2_货币和准货币(M2)-环比增长
+china_ppi_累计
+china_cpi_城市-累计
+china_gdp_国内生产总值-绝对值
+china_ppi_当月同比增长
+china_gdp_第一产业-同比增长
+china_gdp_第二产业-绝对值
+china_cpi_农村-同比增长
+china_cpi_全国-同比增长
+china_cpi_城市-同比增长
+china_gdp_第二产业-同比增长
+china_gdp_第三产业-绝对值
+china_gdp_第三产业-同比增长

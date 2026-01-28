@@ -1,184 +1,141 @@
-import sys
-import os
 import pandas as pd
-import xgboost as xgb
 import numpy as np
-import warnings
+import joblib
+import os
+import sys
+from datetime import datetime
 from loguru import logger
-from tqdm import tqdm
 
-# 1. 屏蔽警告
-warnings.filterwarnings("ignore", category=UserWarning, module="xgboost")
-
-# 2. 路径适配
+# --- 环境适配 ---
 current_dir = os.path.dirname(os.path.abspath(__file__))
-src_dir = os.path.dirname(current_dir)
-project_root = os.path.dirname(src_dir)
-if project_root not in sys.path:
-    sys.path.append(project_root)
+project_root = os.path.dirname(os.path.dirname(current_dir))
+sys.path.append(project_root)
 
 READY_DIR = os.path.join(project_root, "data", "ready")
 MODEL_DIR = os.path.join(project_root, "models")
+PRED_DIR = os.path.join(project_root, "data", "predictions")
+if not os.path.exists(PRED_DIR): os.makedirs(PRED_DIR)
 
-def get_top_contributors(booster, dmatrix, feature_names):
-    """
-    计算特征贡献度 (SHAP)
-    """
-    try:
-        # 🚨 修复核心：移除 output_margin=True，防止与 pred_contribs 冲突
-        # pred_contribs=True 返回矩阵 [rows, features + 1(bias)]
-        contribs_matrix = booster.predict(dmatrix, pred_contribs=True)
-        
-        # 我们只取第一行
-        latest_contribs = contribs_matrix[0]
-        
-        # SHAP 矩阵的最后一列是 Bias（基准值），去掉它
-        shap_values = latest_contribs[:-1] 
-        
-        # 维度检查
-        if len(shap_values) != len(feature_names):
-            return f"Err: DimMismatch({len(shap_values)}vs{len(feature_names)})"
+# ==========================================
+# 🔥 最终实盘策略参数
+# ==========================================
+BUY_THRESHOLD = 0.01  # 门槛 1%: 只要 AI 觉得能涨且趋势好，就买！
+TOP_K = 1             # 每日只持有一只最强
+MA_WINDOW = 20        # 趋势线周期 (生命线)
 
-        # 排序：按绝对值大小降序排列
-        indices = np.argsort(np.abs(shap_values))[::-1]
-        
-        reasons = []
-        for i in indices[:3]: # 取前3个
-            val = shap_values[i]
-            # 简化显示：只取特征名最后一部分
-            name = feature_names[i].split('_')[-1]
-            reasons.append(f"{name}({val:+.4f})")
-            
-        return ", ".join(reasons)
-        
-    except Exception as e:
-        # 如果还出错，打印简短错误信息
-        return f"Err: {str(e)[:15]}"
-
-def predict_single(symbol):
-    """预测单个标的 (含强制类型清洗)"""
-    data_path = os.path.join(READY_DIR, f"{symbol}.parquet")
-    model_path = os.path.join(MODEL_DIR, f"{symbol}_xgb.json")
+def get_latest_data_with_trend():
+    """获取全市场特征，并计算 MA20 趋势状态"""
+    files = [f for f in os.listdir(READY_DIR) if f.endswith('.parquet')]
+    latest_rows = []
     
-    if not os.path.exists(data_path) or not os.path.exists(model_path):
-        return False, None
-
-    try:
-        # 1. 读取数据
-        df = pd.read_parquet(data_path, engine='fastparquet')
-        if df.empty: return False, None
-        
-        # 取最新一行
-        latest_row = df.iloc[[-1]].copy()
-        
-        # 2. 准备特征 (严格筛选)
-        cols_to_exclude = ['open','high','low','close','volume','log_ret','next_ret_1d','next_ret_5d','date','symbol']
-        potential_feats = [c for c in df.columns if c not in cols_to_exclude]
-        
-        # 强制只取数值列并转 float
-        X_clean = latest_row[potential_feats].select_dtypes(include=['number']).astype(float)
-        final_feats = X_clean.columns.tolist()
-        
-        # 3. 加载模型
-        model = xgb.XGBRegressor()
-        model.load_model(model_path)
-        booster = model.get_booster() # 提取底层 Booster
-        
-        # 4. 构造 DMatrix (必须指定 feature_names)
-        dtest = xgb.DMatrix(X_clean, feature_names=final_feats)
-        
-        # 5. 预测
-        pred = booster.predict(dtest)[0]
-        
-        # 6. 归因
-        reason = get_top_contributors(booster, dtest, final_feats)
-        
-        # 7. 信号判断
-        # 策略：反向博弈 (Negative IC)
-        # 预测分 < 0 (模型看跌) -> 实际看涨 -> BUY
-        signal = "HOLD"
-        color = "#808080"
-        
-        # 阈值设定 (稍微拉大以过滤杂音)
-        THRESHOLD = 0.002
-        
-        if pred < -THRESHOLD:
-            signal = "BUY"
-            color = "red"
-        elif pred > THRESHOLD:
-            signal = "SELL"
-            color = "green"
+    for f in files:
+        try:
+            # 读取数据
+            df = pd.read_parquet(os.path.join(READY_DIR, f))
             
-        return True, {
-            "symbol": symbol,
-            "score": pred,
-            "signal": signal,
-            "color": color,
-            "reason": reason
-        }
-
-    except Exception as e:
-        logger.error(f"❌ {symbol} 崩溃: {str(e)}")
-        return True, {
-            "symbol": symbol,
-            "score": 0.0,
-            "signal": "ERR",
-            "color": "black",
-            "reason": f"Err: {str(e)[:15]}"
-        }
+            # 必须保证数据长度足够计算 MA20
+            if not df.empty and len(df) > MA_WINDOW:
+                # 1. 提取最后一行作为特征输入给模型
+                last_row = df.iloc[[-1]].copy()
+                last_row['symbol'] = f.replace('.parquet', '')
+                
+                # 2. 🔥 核心：计算趋势 (Close > MA20)
+                # 取倒数第一天的收盘价和均线
+                current_close = df['close'].iloc[-1]
+                ma20 = df['close'].rolling(MA_WINDOW).mean().iloc[-1]
+                
+                last_row['is_uptrend'] = current_close > ma20
+                last_row['current_close'] = current_close
+                last_row['ma20'] = ma20
+                
+                latest_rows.append(last_row)
+        except: pass
+        
+    if not latest_rows: return None
+    return pd.concat(latest_rows)
 
 def run_batch_inference():
-    """全市场扫描"""
-    logger.info("🧠 开始全市场 AI 扫描...")
+    logger.info(f"🧠 启动 AI 决策扫描 (Trend Filter MA{MA_WINDOW} + Thresh {BUY_THRESHOLD})...")
     
-    if not os.path.exists(READY_DIR):
-        logger.error("无 Ready 数据")
+    # 1. 加载模型与特征列表
+    model_path = os.path.join(MODEL_DIR, "production_model_5d.pkl")
+    feat_path = os.path.join(MODEL_DIR, "features_5d.pkl")
+    
+    if not os.path.exists(model_path):
+        logger.error("❌ 未找到生产模型，请先运行训练！")
         return None
-
-    files = [f for f in os.listdir(READY_DIR) if f.endswith('.parquet')]
-    report_list = []
-    
-    for f in tqdm(files, desc="AI Inference"):
-        symbol = f.replace('.parquet', '')
-        success, data = predict_single(symbol)
-        if success:
-            report_list.append(data)
-    
-    if not report_list:
-        logger.error("❌ 无结果生成")
-        return None
-    
-    # 按分数排序 (越负越好 -> BUY)
-    report_list.sort(key=lambda x: x['score'])
-    
-    top_picks = report_list[:20]
-    
-    html = """
-    <h3>AI 全市场机会日报 (Top 20)</h3>
-    <table border="1" style="border-collapse: collapse; width: 100%; font-size: 12px;">
-        <tr style="background-color: #f2f2f2;">
-            <th>代码</th>
-            <th>AI分</th>
-            <th>信号</th>
-            <th>归因 (Top3)</th>
-        </tr>
-    """
-    
-    for item in top_picks:
-        row = f"""
-        <tr>
-            <td>{item['symbol']}</td>
-            <td>{item['score']:.5f}</td>
-            <td><b style='color:{item['color']}'>{item['signal']}</b></td>
-            <td style='font-size:10px'>{item['reason']}</td>
-        </tr>
-        """
-        html += row
         
-    html += "</table>"
-    html += f"<p>共扫描 {len(report_list)} 只标的。</p>"
+    model = joblib.load(model_path)
+    features = joblib.load(feat_path)
     
-    return html
+    # 2. 加载数据 (带趋势状态)
+    df = get_latest_data_with_trend()
+    if df is None: 
+        logger.error("❌ 无法获取今日行情数据 (或数据不足20天)")
+        return None
+    
+    # 3. 预处理 (对齐特征)
+    # 确保推理时的特征列与训练时完全一致，缺失补0
+    for f in features:
+        if f not in df.columns:
+            df[f] = 0
+    X = df[features].fillna(0)
+    
+    # 4. 预测未来5日涨幅
+    df['pred_score'] = model.predict(X)
+    
+    # 5. 排序与决策
+    # 先按预测分降序排列
+    candidates = df.sort_values('pred_score', ascending=False)
+    
+    # 🔥 6. 应用趋势过滤 (Trend Filter)
+    # 只保留站上 20日线 的标的 (剔除下跌趋势)
+    valid_candidates = candidates[candidates['is_uptrend'] == True]
+    
+    # 生成报告内容
+    today_str = datetime.now().strftime('%Y-%m-%d')
+    report = f"【AI 量化狙击日报】{today_str}\n"
+    report += "=" * 25 + "\n"
+    
+    final_pick = None
+    
+    if valid_candidates.empty:
+        report += "🥶 全市场无标的满足趋势条件 (大盘极弱)\n"
+        report += "建议: 空仓观望\n"
+    else:
+        # 取过滤后的第一名
+        top_1 = valid_candidates.iloc[0]
+        score = top_1['pred_score']
+        symbol = top_1['symbol']
+        price = top_1['current_close']
+        ma20 = top_1['ma20']
+        
+        if score > BUY_THRESHOLD:
+            final_pick = top_1
+            report += f"🔥 信号触发: 全仓买入 (BUY)\n"
+            report += f"🎯 标的: {symbol}\n"
+            report += f"📈 现价: {price:.3f} (MA20: {ma20:.3f})\n"
+            report += f"🚀 预测涨幅: {score*100:.2f}% (> {BUY_THRESHOLD*100}%)\n"
+        else:
+            report += f"👀 趋势向好但动能不足 (HOLD)\n"
+            report += f"最高分: {symbol} ({score*100:.2f}%)\n"
+            report += f"建议: 继续空仓，等待机会\n"
+            
+    report += "-" * 25 + "\nTop 5 观察池 (Trend Only):\n"
+    
+    # 展示前5名 (仅限符合趋势的)
+    for i in range(min(5, len(valid_candidates))):
+        row = valid_candidates.iloc[i]
+        report += f"{i+1}. {row['symbol']}: {row['pred_score']*100:.2f}%\n"
+        
+    logger.info("\n" + report)
+    
+    # 保存结果 (保存包含辅助列的完整表)
+    save_path = os.path.join(PRED_DIR, f"daily_pred_{today_str}.csv")
+    out_cols = ['symbol', 'pred_score', 'is_uptrend', 'current_close']
+    candidates[out_cols].to_csv(save_path, index=False)
+    
+    return report
 
 if __name__ == "__main__":
-    print(run_batch_inference())
+    run_batch_inference()
