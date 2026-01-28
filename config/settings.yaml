@@ -1,0 +1,18 @@
+project:
+  name: "MyQuantSystem"
+  base_path: "/home/alex/quant_system"  # 记得修改这里
+
+paths:
+  raw: "data/raw"
+  processed: "data/processed"
+  factors: "data/factors"
+  parquet: "data/parquet"
+  logs: "logs"
+
+data_source:
+  tushare_token: "YOUR_TOKEN_HERE"  # 后期申请后填入
+
+spider:
+  retry_times: 3
+  timeout: 10
+  interval: 1.5 # 抓取间隔，防止被封

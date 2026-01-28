@@ -1,0 +1,26 @@
+# 数据获取
+akshare
+tushare
+requests
+beautifulsoup4
+
+# 数据处理
+pandas
+numpy
+pyarrow      # Parquet 引擎1
+fastparquet  # Parquet 引擎2 (推荐)
+
+# 计算与分析
+scipy
+statsmodels
+
+# 可视化 (用于Jupyter)
+matplotlib
+seaborn
+plotly
+
+# 工具
+pyyaml       # 读取配置文件
+tqdm         # 进度条 (爬虫必备)
+loguru       # 比 Python 自带 logging 更好用的日志库
+schedule     # 简单的定时任务
